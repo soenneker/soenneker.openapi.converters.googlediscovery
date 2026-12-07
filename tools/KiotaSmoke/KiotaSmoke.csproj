@@ -3,6 +3,6 @@
   <ItemGroup>
     <Compile Include="../../artifacts/kiota/Meet/**/*.cs" />
     <Compile Include="../../artifacts/kiota/Calendar/**/*.cs" />
-    <PackageReference Include="Microsoft.Kiota.Bundle" Version="2.1.2" />
+    <PackageReference Include="Microsoft.Kiota.Bundle" Version="2.2.0" />
   </ItemGroup>
 </Project>
