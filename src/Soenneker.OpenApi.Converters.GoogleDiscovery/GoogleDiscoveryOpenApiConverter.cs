@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -49,7 +48,8 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
             };
         var paths = new JsonObject();
         var operationIds = new HashSet<string>(StringComparer.Ordinal);
-        AddResources(source, source["parameters"] as JsonObject ?? new JsonObject(), definitions, scopes, paths, operationIds);
+        var cache = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        AddResources(source, source["parameters"] as JsonObject ?? new JsonObject(), definitions, scopes, paths, operationIds, cache);
         var info = new JsonObject { ["title"] = Text(source, "title") ?? Required(source, "name"), ["version"] = Required(source, "version") };
         Copy(source, info, "description");
         var document = new JsonObject
@@ -73,7 +73,7 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
     }
 
     private static void AddResources(JsonObject resource, JsonObject common, JsonObject definitions, JsonObject scopes, JsonObject paths,
-        HashSet<string> operationIds)
+        HashSet<string> operationIds, Dictionary<string, JsonElement> cache)
     {
         if (resource["methods"] is JsonObject methods)
             foreach ((_, JsonNode? value) in methods)
@@ -85,9 +85,14 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
                     throw new NotSupportedException($"Media transfer is not supported: {id}");
                 string originalPath = Required(method, "path");
                 string path = "/" + (Text(method, "flatPath") ?? originalPath).TrimStart('/');
-                var pathNames = _template.Matches(path).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
-                if (pathNames.Any(n => !Regex.IsMatch(n, @"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))))
-                    throw new FormatException($"Unsupported URI template in {id}: {path}. A flatPath is required.");
+                HashSet<string>? pathNames = null;
+                foreach (ValueMatch match in _template.EnumerateMatches(path))
+                {
+                    string name = path.Substring(match.Index + 1, match.Length - 2);
+                    if (!Regex.IsMatch(name, @"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
+                        throw new FormatException($"Unsupported URI template in {id}: {path}. A flatPath is required.");
+                    (pathNames ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
+                }
                 string verb = Required(method, "httpMethod").ToLowerInvariant();
                 if (verb is not ("get" or "put" or "post" or "delete" or "options" or "head" or "patch" or "trace"))
                     throw new FormatException($"Unsupported HTTP method: {verb}");
@@ -97,14 +102,29 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
                 var operation = new JsonObject { ["operationId"] = id };
                 Copy(method, operation, "description", "deprecated");
                 var parameters = new JsonArray();
-                var merged = (JsonObject)common.DeepClone();
-                if (method["parameters"] is JsonObject local)
-                    foreach ((string name, JsonNode? parameter) in local) merged[name] = parameter?.DeepClone();
-                foreach ((string name, JsonNode? valueParameter) in merged)
+                var local = method["parameters"] as JsonObject;
+                foreach ((string name, JsonNode? valueParameter) in common)
                 {
+                    if (local != null && local.TryGetPropertyValue(name, out JsonNode? replacement))
+                        AddParameter(name, replacement, false);
+                    else
+                        AddParameter(name, valueParameter, true);
+                }
+                if (local != null)
+                    foreach ((string name, JsonNode? valueParameter) in local)
+                        if (!common.ContainsKey(name))
+                            AddParameter(name, valueParameter, false);
+
+                void AddParameter(string name, JsonNode? valueParameter, bool shared)
+                {
+                    if (shared && cache.TryGetValue(name, out JsonElement template))
+                    {
+                        parameters.Add((JsonNode?)JsonObject.Create(template));
+                        return;
+                    }
                     JsonObject parameter = Object(valueParameter);
                     string location = Text(parameter, "location") ?? "query";
-                    if (location == "path" && !pathNames.Contains(name)) continue;
+                    if (location == "path" && pathNames?.Contains(name) != true) return;
                     if (location is not ("path" or "query")) throw new FormatException($"Unsupported parameter location: {location}");
                     var converted = new JsonObject
                     {
@@ -113,12 +133,24 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
                     };
                     Copy(parameter, converted, "description", "deprecated");
                     if (Flag(parameter, "repeated")) { converted["style"] = "form"; converted["explode"] = true; }
+                    // Each operation needs its own node. Share immutable JSON for common query parameters.
+                    if (shared && location == "query")
+                        cache.Add(name, JsonElement.Parse(converted.ToJsonString()));
                     parameters.Add((JsonNode)converted);
                 }
-                foreach (string name in pathNames)
-                    if (!merged.TryGetPropertyValue(name, out JsonNode? existing) || Text(existing, "location") != "path")
-                        parameters.Add((JsonNode)new JsonObject { ["name"] = name, ["in"] = "path", ["required"] = true,
-                            ["description"] = $"Resource ID for {name} in {originalPath}.", ["schema"] = new JsonObject { ["type"] = "string" } });
+
+                if (pathNames != null)
+                {
+                    foreach (string name in pathNames)
+                    {
+                        JsonNode? existing;
+                        if (local == null || !local.TryGetPropertyValue(name, out existing))
+                            existing = common[name];
+                        if (Text(existing, "location") != "path")
+                            parameters.Add((JsonNode)new JsonObject { ["name"] = name, ["in"] = "path", ["required"] = true,
+                                ["description"] = $"Resource ID for {name} in {originalPath}.", ["schema"] = new JsonObject { ["type"] = "string" } });
+                    }
+                }
                 if (parameters.Count > 0) operation["parameters"] = parameters;
                 if (method["request"] is JsonObject request)
                     operation["requestBody"] = new JsonObject { ["required"] = true, ["content"] = Content(Schema(request, definitions)) };
@@ -139,7 +171,7 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
                 item[verb] = operation;
             }
         if (resource["resources"] is JsonObject children)
-            foreach ((_, JsonNode? child) in children) AddResources(Object(child), common, definitions, scopes, paths, operationIds);
+            foreach ((_, JsonNode? child) in children) AddResources(Object(child), common, definitions, scopes, paths, operationIds, cache);
     }
 
     private static JsonObject Content(JsonObject schema) => new() { ["application/json"] = new JsonObject { ["schema"] = schema } };
@@ -190,7 +222,7 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
             else if (type == "array") throw new FormatException("Array schemas must specify items.");
             if (source["additionalProperties"] is JsonObject additional) result["additionalProperties"] = Schema(additional, definitions);
             else if (source["additionalProperties"] is JsonValue additionalFlag) result["additionalProperties"] = additionalFlag.DeepClone();
-            foreach (string bound in new[] { "minimum", "maximum" })
+            foreach (string bound in (ReadOnlySpan<string>)["minimum", "maximum"])
                 if (source[bound] is { } numeric && type is "integer" or "number")
                     result[bound] = decimal.Parse(numeric.ToString(), CultureInfo.InvariantCulture);
             if (source["default"] is { } defaultValue) result["default"] = TypedValue(defaultValue, type);
@@ -221,7 +253,7 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
     {
         if (source[name] is { } value) target["x-google-" + name] = value.DeepClone();
     }
-    private static void Copy(JsonObject source, JsonObject target, params string[] names)
+    private static void Copy(JsonObject source, JsonObject target, params ReadOnlySpan<string> names)
     {
         foreach (string name in names) if (source[name] is { } value) target[name] = value.DeepClone();
     }
