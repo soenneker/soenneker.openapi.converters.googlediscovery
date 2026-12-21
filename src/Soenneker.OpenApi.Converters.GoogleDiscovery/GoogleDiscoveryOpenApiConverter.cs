@@ -95,7 +95,15 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
                         throw new FormatException($"Unsupported URI template in {id}: {path}. A flatPath is required.");
                     (pathNames ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
                 }
-                string verb = Required(method, "httpMethod").ToLowerInvariant();
+                string verb = Required(method, "httpMethod") switch
+                {
+                    "GET" => "get",
+                    "POST" => "post",
+                    "PUT" => "put",
+                    "DELETE" => "delete",
+                    "PATCH" => "patch",
+                    string other => other.ToLowerInvariant()
+                };
                 if (verb is not ("get" or "put" or "post" or "delete" or "options" or "head" or "patch" or "trace"))
                     throw new FormatException($"Unsupported HTTP method: {verb}");
                 JsonObject item = paths[path] as JsonObject ?? new JsonObject();
