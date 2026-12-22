@@ -193,7 +193,7 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
         {
             if (!definitions.ContainsKey(reference)) throw new FormatException($"Undefined schema: {reference}");
             // OpenAPI 3.1 schema references support sibling metadata directly.
-            result["$ref"] = "#/components/schemas/" + reference.Replace("~", "~0").Replace("/", "~1");
+            result["$ref"] = JsonPointerToken.Append("#/components/schemas/", reference);
         }
         else
         {
