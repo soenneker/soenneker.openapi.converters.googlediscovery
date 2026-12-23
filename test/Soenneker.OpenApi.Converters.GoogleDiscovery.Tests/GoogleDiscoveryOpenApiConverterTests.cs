@@ -1,3 +1,8 @@
+using Soenneker.Utils.Path;
+using Soenneker.Utils.Directory.Abstract;
+using Soenneker.Utils.MemoryStream;
+using Microsoft.Extensions.Logging.Abstractions;
+using Soenneker.Utils.File.Abstract;
 using System;
 using System.IO;
 using System.Linq;
@@ -8,6 +13,10 @@ namespace Soenneker.OpenApi.Converters.GoogleDiscovery.Tests;
 
 public sealed class GoogleDiscoveryOpenApiConverterTests
 {
+    private static readonly IDirectoryUtil _directories = new Soenneker.Utils.Directory.DirectoryUtil(new PathUtil(), NullLogger<Soenneker.Utils.Directory.DirectoryUtil>.Instance);
+
+    private static readonly IFileUtil _files = new Soenneker.Utils.File.FileUtil(NullLogger<Soenneker.Utils.File.FileUtil>.Instance, new MemoryStreamUtil());
+
     private readonly GoogleDiscoveryOpenApiConverter _converter = new();
 
     [Test]
@@ -96,18 +105,18 @@ public sealed class GoogleDiscoveryOpenApiConverterTests
     public async Task WritesFilesAndProtectsInput()
     {
         string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        await _directories.Create(directory);
         try
         {
             string input = Path.Combine(directory, "input.json");
             string output = Path.Combine(directory, "output", "openapi.json");
-            await File.WriteAllTextAsync(input, Minimal().ToJsonString());
+            await _files.Write(input, Minimal().ToJsonString());
             await _converter.ConvertToFileAsync(input, output);
-            Check(File.Exists(output), "Output file");
+            Check(await _files.Exists(output), "Output file");
             try { await _converter.ConvertToFileAsync(input, input); throw new InvalidOperationException("Expected input protection"); }
             catch (ArgumentException) { }
         }
-        finally { Directory.Delete(directory, true); }
+        finally { await _directories.Delete(directory); }
     }
 
     private JsonNode Fixture(string name) => JsonNode.Parse(_converter.Convert(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name))))!;

@@ -1,3 +1,4 @@
+using Soenneker.Utils.File.Registrars;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Soenneker.OpenApi.Converters.GoogleDiscovery.Abstract;
@@ -14,6 +15,7 @@ public static class GoogleDiscoveryOpenApiConverterRegistrar
     /// </summary>
     public static IServiceCollection AddGoogleDiscoveryOpenApiConverterAsSingleton(this IServiceCollection services)
     {
+        services.AddFileUtilAsSingleton();
         services.TryAddSingleton<IGoogleDiscoveryOpenApiConverter, GoogleDiscoveryOpenApiConverter>();
 
         return services;
@@ -24,6 +26,7 @@ public static class GoogleDiscoveryOpenApiConverterRegistrar
     /// </summary>
     public static IServiceCollection AddGoogleDiscoveryOpenApiConverterAsScoped(this IServiceCollection services)
     {
+        services.AddFileUtilAsScoped();
         services.TryAddScoped<IGoogleDiscoveryOpenApiConverter, GoogleDiscoveryOpenApiConverter>();
 
         return services;

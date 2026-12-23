@@ -1,3 +1,6 @@
+using Soenneker.Utils.MemoryStream;
+using Soenneker.Utils.File.Abstract;
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -13,6 +16,17 @@ namespace Soenneker.OpenApi.Converters.GoogleDiscovery;
 
 public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiConverter
 {
+    private readonly IFileUtil _fileUtil;
+
+    public GoogleDiscoveryOpenApiConverter() : this(new Soenneker.Utils.File.FileUtil(NullLogger<Soenneker.Utils.File.FileUtil>.Instance, new MemoryStreamUtil()))
+    {
+    }
+
+    public GoogleDiscoveryOpenApiConverter(IFileUtil fileUtil)
+    {
+        _fileUtil = fileUtil;
+    }
+
     private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
     private static readonly Regex _parameterName = new(@"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex _template = new(@"\{([^{}]+)\}", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
@@ -68,9 +82,9 @@ public sealed class GoogleDiscoveryOpenApiConverter : IGoogleDiscoveryOpenApiCon
         string output = Path.GetFullPath(outputPath);
         if (string.Equals(input, output, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new ArgumentException("Input and output paths must differ.", nameof(outputPath));
-        string result = Convert(await File.ReadAllTextAsync(input, cancellationToken));
-        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-        await File.WriteAllTextAsync(output, result, cancellationToken);
+        string result = Convert(await _fileUtil.Read(input, cancellationToken: cancellationToken));
+        await _fileUtil.CreateDirectory(Path.GetDirectoryName(output)!, cancellationToken: cancellationToken);
+        await _fileUtil.Write(output, result, cancellationToken: cancellationToken);
     }
 
     private static void AddResources(JsonObject resource, JsonObject common, JsonObject definitions, JsonObject scopes, JsonObject paths,
